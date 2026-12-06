@@ -1,53 +1,91 @@
 # Gym Intel UAE
 
-A local UAE gym analytics project built through practical learning. It helps
-people interpret official gym offers and make their own choice—not declare one
-universally best gym.
+Tracks published gym membership prices in the UAE and shows them on one dashboard, with a source link and a date behind every number.
 
-Working workflow: CSV -> Elixir + Oban -> PostgreSQL -> Grafana.
-Exactly three application services run in a local ARM64 Kubernetes (Kind) cluster.
-Docker Desktop provides the container runtime; Compose remains an explicit
-development/recovery alternative, not a second active pipeline.
-The app uses a non-root packaged release; build/test tooling lives in a separate
-image target. Host ports are configurable without changing container endpoints.
+It is a small data platform that runs entirely on a laptop: a CSV goes in, a background job validates and stores it, and Grafana shows the result. Around that sits the part most side projects skip: least-privilege database roles, backups that are proven to restore, a local Kubernetes cluster, and a CI pipeline that rebuilds the whole thing from nothing on every pull request.
 
-Gym facts must include a source and observation date.
-Missing information remains unknown.
+<!-- Add a dashboard screenshot here: docs/images/dashboard.png -->
 
-Status: the seven-feature foundation and subsequent operational-readiness work
-are delivered through [PR #20](https://github.com/FSayedio/gym-intel-uae/pull/20).
-The [Kubernetes migration](docs/kubernetes.md) adds local cluster operation while
-preserving the verified update/backup/rolling-two lifecycle. Its PR and CI status
-remain separate from these implementation instructions.
+## Why
 
-## Start here
+Gym prices are hard to compare. One brand advertises a monthly figure, another hides a joining fee in the checkout, a third ties the price to a commitment. This project records only what an official page actually states, on the date it was read. Anything the page does not say stays unknown. It helps you read the offers and decide for yourself. It does not rank gyms or pick a winner.
 
-- [Kubernetes setup, migration, daily commands and before/after examples](docs/kubernetes.md)
-- [Compose alternative operator runbook](docs/operator_runbook.md)
-- [Database backup, isolated restore verification and retention](docs/database_recovery.md)
-- [One-command dashboard update and rolling-two lifecycle](docs/update_lifecycle.md)
-- [Read-only update status and automatic two-report retention](docs/update_status.md)
-- [Detailed local configuration and credentials](docs/local_development.md)
-- [Data contract and source limitations](docs/data_contract.md)
-- [Weekly source checks and internal reports](docs/source_checks.md)
-- [CI checks and manual review policy](docs/ci.md)
-- [Observation identity and internal note history](docs/observation_integrity.md)
-- [Current reviewer handoff](docs/reviewer_handoff.md)
-- [Roadmap, milestone status and deferred review findings](docs/roadmap.md)
-- [Historical reviewer checkpoints—not current instructions](docs/reviewer_history.md)
+## How it works
 
-After Kubernetes setup, resume with `sh scripts/k8s.sh start`. The dashboard is
-<http://127.0.0.1:3001/d/gym-intel-offers>. Starting services does not migrate or
-import automatically. Use `sh scripts/k8s.sh update data/memberships.csv` for
-verified updates; do not run Compose commands against the stopped rollback copy.
+```mermaid
+flowchart LR
+    A[Membership CSV] --> B[Elixir app + Oban jobs]
+    B --> C[(PostgreSQL)]
+    C --> D[Grafana dashboard]
+    E[Official gym pages] -. weekly change check .-> B
+```
 
-With both checked-in snapshots imported before lifecycle cleanup: six observations,
-four brands, one vertical advertised-charge graph and a compact conditions table.
-There are no filters. Dates and terms differ; Warehouse's historical access scope
-is unresolved. These are not equivalent memberships, live quotes or all-in costs.
+1. A reviewed CSV of membership offers is submitted.
+2. An Oban background job validates every row and imports the file in one transaction, so a bad row rejects the whole file.
+3. PostgreSQL stores each offer as an observation with its source and date.
+4. Grafana reads the database through a read-only account and draws the comparison.
+5. Every Monday at 09:00 Dubai time, a scheduled job re-reads the official source pages and flags any that changed, so a person can review them. It never changes a price by itself.
 
-Keep this deployment local. Secrets are private file mounts, merge governance
-is manual, and off-device recovery and high availability remain outside this
-local deployment. Verified updates include bounded job/backup/report cleanup;
-health checks remain operator-triggered. See the handoff and roadmap for evidence
-and limits; local restore verification is not a full disaster-recovery service.
+## What is in here
+
+| Area | What was built |
+| --- | --- |
+| Application | Elixir with Ecto and Oban, packaged as a release that runs as a non-root user |
+| Database | PostgreSQL with separate owner, migrator, app and read-only roles |
+| Dashboard | Grafana, with its dashboard and data source defined in Git |
+| Containers | Multi-stage Dockerfile with digest-pinned base images; build tools kept out of the runtime image |
+| Kubernetes | Local Kind cluster: app and Grafana Deployments, PostgreSQL StatefulSet on a persistent volume, scoped Secrets, readiness probes, CPU and memory limits |
+| Backups | Every update takes a backup, restores it into a separate database to prove it works, then keeps the latest two |
+| Recovery | Interrupted imports are detected and resumed safely |
+| Source checks | Weekly change detection across seven official pages for four gym brands, including one page that needs a headless browser |
+| CI | Two GitHub Actions jobs on ARM64. One creates a disposable Kubernetes cluster and runs the full migrate, update, backup and restore cycle |
+| Tests | More than 200 automated tests, about three times as much test code as application code |
+
+## Run it
+
+You need an ARM64 Mac or Linux machine with Docker running, plus `kubectl`, `curl`, `openssl` and `shasum`. First create the local secret files described in [local development](docs/local_development.md).
+
+```sh
+sh scripts/k8s.sh bootstrap   # download a pinned Kind binary and create the cluster
+sh scripts/k8s.sh prepare     # build images, create Secrets, start PostgreSQL
+sh scripts/k8s.sh roles       # create the database roles
+sh scripts/k8s.sh migrate     # apply the schema
+sh scripts/k8s.sh start       # start the app and Grafana
+sh scripts/k8s.sh update data/memberships.csv
+```
+
+Then open <http://127.0.0.1:3001/d/gym-intel-offers>.
+
+Docker Compose is kept as a development and recovery alternative. See the [operator runbook](docs/operator_runbook.md).
+
+## Data and limits
+
+- Prices are advertised charges as published on the date shown. They are not live quotes or all-in costs.
+- Plans from different gyms are not equivalent. Terms, access and commitments differ.
+- The weekly check detects that a page changed. It does not verify that a price is still correct.
+- This is a local deployment. It has no high availability and no off-device backup.
+- This project is independent and is not affiliated with any gym brand.
+
+## Documentation
+
+**Running it**
+- [Kubernetes setup and daily commands](docs/kubernetes.md)
+- [Operator runbook (Compose)](docs/operator_runbook.md)
+- [Local configuration and credentials](docs/local_development.md)
+
+**How it works**
+- [Data contract](docs/data_contract.md)
+- [Update lifecycle](docs/update_lifecycle.md)
+- [Backup and restore verification](docs/database_recovery.md)
+- [CSV import recovery](docs/csv_import_recovery.md)
+- [Weekly source checks](docs/source_checks.md)
+- [Observation integrity](docs/observation_integrity.md)
+- [Update status reports](docs/update_status.md)
+
+**Project**
+- [CI checks](docs/ci.md)
+- [Roadmap](docs/roadmap.md)
+
+## How it was built
+
+I designed the system and directed an AI coding agent to implement it. Every change arrived as a pull request and had to pass both CI jobs before I merged it. The working rules for the agent are in [AGENTS.md](AGENTS.md).
